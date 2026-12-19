@@ -13,3 +13,14 @@ inline int nvs_commit(nvs_handle_t){sim_commits++;return 0;}
 inline void nvs_close(nvs_handle_t){}
 inline int nvs_get_str(nvs_handle_t,const char*,char*,size_t*){return -1;}
 inline int nvs_set_str(nvs_handle_t,const char*,const char*){return 0;}
+inline uint64_t sim_daily=0;
+inline bool sim_fail_daily=false;
+inline int nvs_get_u64(nvs_handle_t,const char*,uint64_t* value){
+    *value=sim_daily;
+    return sim_daily ? 0 : -1;
+}
+inline int nvs_set_u64(nvs_handle_t,const char*,uint64_t value){
+    if (sim_fail_daily) return -1;
+    sim_daily=value;
+    return 0;
+}

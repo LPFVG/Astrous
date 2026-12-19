@@ -20,7 +20,8 @@ bool paused;
 namespace eyeui { void set_paused(bool on) {paused=on;} }
 static int wakes,alerts;
 namespace haptic { void click(){} void notice(){alerts++;} void alarm(int){} void stop(){} }
-namespace watchface { void set_steps(int){} }
+static int displayedSteps=-1;
+namespace watchface { void set_steps(int n){displayedSteps=n;} }
 namespace assistant {
 const char *names[12]={"晨间简报","喝水提醒","晚间勿扰","出发去公司","会议准备","记录步数","","","","","",""};
 bool active[12]={false,true};
@@ -198,7 +199,42 @@ int main() {
         settings_ui::open();wifi_ui::open();ui::back();ui::back();step(20);
         CHECK(!ui::covered() && !paused);
     }
-    activity::init(nullptr);lv_tick_inc(3001000);activity::tick();step();snap("activity");ui::back();
+    
+    auto walk=[](int n) {
+        for(int i=0;i<n*20;++i) {
+            lv_tick_inc(33);
+            activity::sample(0,0,i%20<6 ? 1.5f : 1.f);
+        }
+    };
+    auto rtc=reinterpret_cast<pcf85063a_dev_t*>(1);
+    activity::init(rtc);
+    const int before=sim_commits;
+    walk(10);
+    CHECK(displayedSteps==0);
+    activity::tick();
+    CHECK(displayedSteps==10 && activity::steps()==10 && sim_commits==before);
+    sim_fail_daily=true;
+    lv_tick_inc(5500);activity::tick();
+    CHECK(sim_commits==before);
+    sim_fail_daily=false;
+    lv_tick_inc(5500);activity::tick();
+    CHECK(sim_commits==before+1);
+    activity::init(rtc);
+    CHECK(displayedSteps==10);
+    sim_rtc_day=0; 
+    activity::tick();CHECK(displayedSteps==10);
+    activity::init(rtc);
+    walk(6);activity::tick();CHECK(displayedSteps==6);
+    sim_rtc_day=17;
+    activity::tick();CHECK(displayedSteps==16);
+    walk(5); 
+    sim_rtc_day=18;
+    activity::tick();CHECK(displayedSteps==0);
+    activity::init(rtc);CHECK(displayedSteps==0);
+    lv_tick_inc(2999000);walk(8);activity::tick();
+    CHECK(!activity::is_busy() && activity::sedentary_minutes()==0 && displayedSteps==8);
+    lv_tick_inc(3001000);activity::tick();CHECK(activity::is_busy());step();snap("activity");
+    walk(6);activity::tick();CHECK(!activity::is_busy() && !ui::covered());
     CHECK(!paused);
     puts("Tools UI checks passed");
 }

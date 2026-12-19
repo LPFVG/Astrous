@@ -70,3 +70,6 @@ foreach(target tools_sim settings_sim time_sim wifi_sim script_sim phone_sim)
 endforeach()
 target_sources(tools_sim PRIVATE ../main/messages_ui.cpp)
 target_sources(settings_sim PRIVATE ../main/relay_ui.cpp ../main/messages_ui.cpp)
+
+add_executable(step_test step_test.cpp)
+target_include_directories(step_test PRIVATE ../main)

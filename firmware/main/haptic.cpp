@@ -1,4 +1,5 @@
 #include "haptic.h"
+#include <atomic>
 
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -16,10 +17,16 @@ bool s_on = false;
 int s_left = 0;
 uint32_t s_next = 0;
 
-void set_motor(bool on) { gpio_set_level(MOTOR_GPIO, on ? 1 : 0); }
+std::atomic<bool> s_motor_on{false};
+void set_motor(bool on) {
+    gpio_set_level(MOTOR_GPIO, on ? 1 : 0);
+    s_motor_on.store(on);
+}
 }  
 
 namespace haptic {
+
+bool motor_on() { return s_motor_on.load(); }
 
 void init() {
     gpio_set_level(MOTOR_GPIO, 0);

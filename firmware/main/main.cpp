@@ -62,32 +62,68 @@ static volatile uint64_t s_flush_start = 0;
 static volatile uint64_t s_refr_us = 0;
 static volatile uint64_t s_flush_us = 0;
 
-static volatile float s_ax = 0, s_ay = 0, s_az = 1;
-static volatile float s_gx = 0, s_gy = 0, s_gz = 0;
-static volatile bool s_imu_fresh = false;
-
-static volatile bool s_aod_active = false;
+struct ImuFrame { float ax,ay,az,gx,gy,gz; };
+static portMUX_TYPE s_imu_lock = portMUX_INITIALIZER_UNLOCKED;
+static ImuFrame s_frame{};
+static bool s_imu_fresh=false;
+static std::atomic<bool> s_aod_active{false};
 static lv_timer_t *s_display_timer = nullptr;
 static bool s_notice_wake = false;
 
+
+
+static bool configure_imu(bool low) {
+    const auto rate=low ? QMI8658_ACCEL_ODR_LOWPOWER_21HZ : QMI8658_ACCEL_ODR_500HZ;
+    const uint8_t flags=QMI8658_ENABLE_ACCEL | (low ? 0 : QMI8658_ENABLE_GYRO);
+    return qmi8658_enable_sensors(&s_imu,QMI8658_DISABLE_ALL)==ESP_OK &&
+           qmi8658_set_accel_odr(&s_imu,rate)==ESP_OK &&
+           qmi8658_enable_sensors(&s_imu,flags)==ESP_OK;
+}
+
 static void imu_task(void *) {
+    bool low=false,configured=true;
+    unsigned samples=0,errors=0;
+    TickType_t next=xTaskGetTickCount();
     while (true) {
-        if (s_aod_active) {
-            vTaskDelay(pdMS_TO_TICKS(300));
-            continue;
-        }
-        qmi8658_data_t d = {};
-        if (s_imu_ok && qmi8658_read_sensor_data(&s_imu, &d) == ESP_OK) {
+        const bool aod=s_aod_active.load();
+        if (!configured || aod!=low) {
+            configured=configure_imu(aod);
+            if (!configured) {
+                ESP_LOGW("STEPS","IMU mode change failed, retrying");
+                vTaskDelay(pdMS_TO_TICKS(250));
+                next=xTaskGetTickCount();
+                continue;
+            }
+            low=aod;
+            samples=errors=0;
+            next=xTaskGetTickCount();
             
-            s_ax = d.accelX / 1000.0f;
-            s_ay = d.accelY / 1000.0f;
-            s_az = d.accelZ / 1000.0f;
-            s_gx = d.gyroX;
-            s_gy = d.gyroY;
-            s_gz = d.gyroZ;
-            s_imu_fresh = true;
+            vTaskDelayUntil(&next,pdMS_TO_TICKS(low ? 48 : 33));
         }
-        vTaskDelay(pdMS_TO_TICKS(33));   
+        qmi8658_data_t d{};
+        const esp_err_t result=low ?
+            qmi8658_read_accel(&s_imu,&d.accelX,&d.accelY,&d.accelZ) :
+            qmi8658_read_sensor_data(&s_imu,&d);
+        if (result==ESP_OK) {
+            const ImuFrame f{d.accelX*.001f,d.accelY*.001f,d.accelZ*.001f,d.gyroX,d.gyroY,d.gyroZ};
+            
+            if (!haptic::motor_on()) activity::sample(f.ax,f.ay,f.az);
+            if (!low) {
+                portENTER_CRITICAL(&s_imu_lock);
+                s_frame=f;
+                s_imu_fresh=true;
+                portEXIT_CRITICAL(&s_imu_lock);
+            }
+            errors=0;
+            if (++samples==32) {
+                ESP_LOGI("STEPS","%s: 32 samples, |a|=%.2f g",low ? "AOD" : "active",
+                         sqrtf(f.ax*f.ax+f.ay*f.ay+f.az*f.az));
+            }
+        } else if (++errors==5) {
+            configured=false;
+            ESP_LOGW("STEPS","IMU reads interrupted, restoring mode");
+        }
+        if (!xTaskDelayUntil(&next,pdMS_TO_TICKS(low ? 48 : 33))) next=xTaskGetTickCount();
     }
 }
 
@@ -132,10 +168,12 @@ static void imu_cb(lv_timer_t *) {
         (dial_covered() || eyeui::state() == eyeui::ST_LISTEN || chat_ui::is_busy())) {
         lv_timer_ready(s_display_timer);
     }
-    if (!s_imu_fresh) return;
-    s_imu_fresh = false;
-    eyeui::imu_sample(s_ax, s_ay, s_az, s_gx, s_gy, s_gz);
-    activity::sample(s_ax, s_ay, s_az);
+    portENTER_CRITICAL(&s_imu_lock);
+    const bool fresh=s_imu_fresh;
+    const ImuFrame f=s_frame;
+    s_imu_fresh=false;
+    portEXIT_CRITICAL(&s_imu_lock);
+    if (fresh && !s_aod_active) eyeui::imu_sample(f.ax,f.ay,f.az,f.gx,f.gy,f.gz);
 }
 
 static lv_obj_t *s_mouse_layer = nullptr;
@@ -594,7 +632,7 @@ extern "C" void app_main(void) {
     eyeui::init();
     watchface::init_foreground();
     watchface::set_time(0, 0, 0);
-    activity::init(&s_rtc);
+    activity::init(s_rtc_ok ? &s_rtc : nullptr);
     assistant::init();
     assistant::set_hw_callback(script_hw_cb);
     proximity::init();
@@ -764,7 +802,8 @@ extern "C" void app_main(void) {
     bsp_display_unlock();
 
     if (s_imu_ok) {
-        xTaskCreatePinnedToCore(imu_task, "imu", 4096, nullptr, 5, nullptr, 1);
+        if (xTaskCreatePinnedToCore(imu_task, "imu", 4096, nullptr, 5, nullptr, 1)!=pdPASS)
+            ESP_LOGE("STEPS","Could not start IMU task");
     }
 
     ESP_LOGI(TAG, "UI ready");  
