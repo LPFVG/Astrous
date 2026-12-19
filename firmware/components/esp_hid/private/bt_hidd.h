@@ -1,0 +1,33 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+#pragma once
+
+#include "esp_hidd.h"
+#include "esp_err.h"
+#include "esp_hid_common.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if CONFIG_BT_HID_DEVICE_ENABLED
+
+esp_err_t esp_bt_hidd_dev_init(esp_hidd_dev_t *dev, const esp_hid_device_config_t *config, esp_event_handler_t callback);
+
+#endif 
+
+#ifdef __cplusplus
+}
+#endif

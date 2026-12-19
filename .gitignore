@@ -1,0 +1,11 @@
+build/
+sim-build/
+managed_components/
+node_modules/
+*.bin
+*.elf
+*.pem
+*.key
+.env
+*.bak*
+__pycache__/

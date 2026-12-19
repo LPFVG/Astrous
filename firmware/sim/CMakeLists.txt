@@ -1,0 +1,72 @@
+cmake_minimum_required(VERSION 3.16)
+project(astrous_sim C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(LV_BUILD_CONF_PATH "${CMAKE_SOURCE_DIR}/lv_conf.h" CACHE PATH "" FORCE)
+set(LV_BUILD_CONF_DIR "" CACHE PATH "" FORCE)
+add_subdirectory("${CMAKE_SOURCE_DIR}/../managed_components/lvgl__lvgl" lvgl)
+add_executable(astrous_sim main.cpp ../main/v52_face.cpp ../main/eye_rig_v2.cpp ../main/eye_v2_render.cpp ../main/fonts/cjk24.c ../main/fonts/time_num60.c ../main/fonts/cjk18.c ../main/fonts/cjk30.c ../main/fonts/aod_num96.c)
+target_include_directories(astrous_sim PRIVATE . ../main stub)
+target_link_libraries(astrous_sim PRIVATE lvgl)
+target_compile_definitions(astrous_sim PRIVATE LV_FONT_FMT_TXT_LARGE=1)
+target_compile_options(astrous_sim PRIVATE -Wno-unused-variable -Wno-unused-function)
+
+add_executable(settings_sim settings_sim.cpp ../main/settings_ui.cpp)
+target_include_directories(settings_sim PRIVATE . ../main stub)
+target_link_libraries(settings_sim PRIVATE lvgl)
+target_compile_options(settings_sim PRIVATE -Wno-unused-variable -Wno-unused-function)
+
+add_executable(wifi_sim wifi_sim.cpp ../main/wifi_ui.cpp ../main/fonts/cjk24.c ../main/fonts/time_num60.c ../main/fonts/cjk18.c ../main/fonts/cjk30.c ../main/fonts/aod_num96.c)
+target_include_directories(wifi_sim PRIVATE . ../main stub)
+target_link_libraries(wifi_sim PRIVATE lvgl)
+target_compile_options(wifi_sim PRIVATE -Wno-unused-variable -Wno-unused-function)
+
+add_executable(script_sim script_sim.cpp ../main/script_ui.cpp ../main/fonts/cjk24.c ../main/fonts/time_num60.c ../main/fonts/cjk18.c ../main/fonts/cjk30.c ../main/fonts/aod_num96.c)
+target_include_directories(script_sim PRIVATE . ../main stub)
+target_link_libraries(script_sim PRIVATE lvgl)
+target_compile_options(script_sim PRIVATE -Wno-unused-variable -Wno-unused-function)
+
+add_executable(time_sim time_sim.cpp ../main/time_tools.cpp ../main/fonts/cjk24.c ../main/fonts/time_num60.c ../main/fonts/aod_num96.c)
+target_include_directories(time_sim PRIVATE . ../main stub)
+target_link_libraries(time_sim PRIVATE lvgl)
+target_compile_options(time_sim PRIVATE -Wno-unused-variable -Wno-unused-function)
+
+add_executable(phone_sim phone_sim.cpp)
+target_include_directories(phone_sim PRIVATE . ../main stub)
+target_link_libraries(phone_sim PRIVATE lvgl)
+target_compile_options(phone_sim PRIVATE -Wno-unused-variable -Wno-unused-function)
+
+add_executable(eye_sheet eye_sheet.cpp ../main/eye_rig_v2.cpp ../main/eye_v2_render.cpp)
+target_include_directories(eye_sheet PRIVATE . ../main stub)
+target_link_libraries(eye_sheet PRIVATE lvgl)
+
+add_executable(eye_blink eye_blink.cpp ../main/eye_rig_v2.cpp ../main/eye_v2_render.cpp)
+target_include_directories(eye_blink PRIVATE . ../main stub)
+target_link_libraries(eye_blink PRIVATE lvgl)
+
+add_executable(eye_all eye_all.cpp ../main/eye_rig_v2.cpp ../main/eye_v2_render.cpp)
+target_include_directories(eye_all PRIVATE . ../main stub)
+target_link_libraries(eye_all PRIVATE lvgl)
+
+add_executable(white_sim white_sim.cpp ../main/watch_face.cpp ../main/dial_hands.cpp ../main/fonts/dial_font_44.c ../main/fonts/dial_font_24.c ../main/fonts/cjk24.c ../main/fonts/time_num60.c ../main/fonts/cjk18.c ../main/fonts/cjk30.c ../main/fonts/aod_num96.c)
+target_include_directories(white_sim PRIVATE . ../main stub)
+target_link_libraries(white_sim PRIVATE lvgl)
+target_compile_definitions(white_sim PRIVATE WHITE_SIM=1)
+
+target_sources(white_sim PRIVATE ../main/reply_ui.cpp ../main/eye_ui.cpp ../main/eye_motion.cpp ../main/eye_raster.cpp)
+add_executable(eye_v4 eye_v4.cpp ../main/eye_motion.cpp ../main/eye_raster.cpp)
+target_include_directories(eye_v4 PRIVATE ../main)
+target_compile_options(eye_v4 PRIVATE -O2 -Wall -Wextra)
+
+add_executable(tools_sim tools_sim.cpp ../main/settings_ui.cpp ../main/wifi_ui.cpp
+    ../main/time_tools.cpp ../main/script_ui.cpp ../main/relay_ui.cpp ../main/activity.cpp
+    ../main/fonts/cjk24.c ../main/fonts/time_num60.c ../main/fonts/aod_num96.c)
+target_include_directories(tools_sim PRIVATE . ../main stub)
+target_compile_definitions(tools_sim PRIVATE TOOLS_SIM=1)
+target_link_libraries(tools_sim PRIVATE lvgl)
+target_sources(settings_sim PRIVATE ../main/fonts/cjk24.c)
+target_sources(phone_sim PRIVATE ../main/relay_ui.cpp ../main/fonts/cjk24.c)
+foreach(target tools_sim settings_sim time_sim wifi_sim script_sim phone_sim)
+    target_sources(${target} PRIVATE ../main/fonts/ui_18.c ../main/fonts/ui_30.c)
+endforeach()
+target_sources(tools_sim PRIVATE ../main/messages_ui.cpp)
+target_sources(settings_sim PRIVATE ../main/relay_ui.cpp ../main/messages_ui.cpp)

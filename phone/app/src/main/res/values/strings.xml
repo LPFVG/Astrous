@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">Astrous Phone</string>
+    <string name="brand">ASTROUS</string>
+    <string name="history">本次对话</string>
+    <string name="speak">开始语音输入</string>
+    <string name="ready">轻触说话</string>
+    <string name="example">“把这份文档在电脑上打开”</string>
+    <string name="empty">还没有消息</string>
+    <string name="compose">输入消息</string>
+    <string name="send">发送</string>
+    <string name="devices">设备连接</string>
+    <string name="watch_tip">在表盘下滑打开「手机中继」，开启后扫描并核对配对码。返回桌面后中继会继续运行。</string>
+    <string name="scan">扫描手表</string>
+    <string name="reconnect">重新连接</string>
+    <string name="retry">重连服务器</string>
+    <string name="done">完成</string>
+    <string name="transcript">“%1$s”</string>
+    <string name="server_state">AI 服务器  ·  %1$s</string>
+    <string name="notifications">手表通知</string>
+    <string name="notification_hint">授权后，所有应用和系统的新通知都会通过蓝牙传到手表，振动亮屏提示。表盘左滑可查看或清空记录。通知内容不上传服务器。</string>
+    <string name="sync_all">同步所有通知</string>
+    <string name="allow_notifications">授权通知访问</string>
+</resources>
