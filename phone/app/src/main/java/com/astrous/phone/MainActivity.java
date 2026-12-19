@@ -5,7 +5,10 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.app.NotificationManager;
 import android.content.*;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -14,6 +17,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.speech.SpeechRecognizer;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -39,7 +43,7 @@ public class MainActivity extends Activity {
             .pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build();
     private WebSocket socket;
     private String deviceId;
-    private boolean online, reconnectRequested, inConversation;
+    private boolean online, reconnectRequested, inConversation, split;
     private RelayService watch;
     private boolean bound;
     private final ServiceConnection service=new ServiceConnection(){
@@ -58,7 +62,11 @@ public class MainActivity extends Activity {
     private LinearLayout root, messages;
     private ScrollView conversation;
     private View home;
-    private VoiceView orb;
+    private EyeView orb;
+    private final ExpressionStream cues=new ExpressionStream();
+    private TextView playing;
+    private final Handler playback=new Handler(Looper.getMainLooper());
+    private long cueAt;
     private EditText input;
     private TextView devices, title, reply;
     private ImageButton history;
@@ -86,7 +94,7 @@ public class MainActivity extends Activity {
         history.setOnClickListener(v -> showConversation(!inConversation));
         devices.setOnClickListener(v -> showConnections());
         input.setOnFocusChangeListener((v, focused) -> { if (focused) speech.cancel(); });
-        orb.setOnClickListener(v -> dictate());
+        findViewById(R.id.status).setOnClickListener(v -> dictate());
         findViewById(R.id.send).setOnClickListener(v -> sendText());
         connectServer();
     }
@@ -120,13 +128,18 @@ public class MainActivity extends Activity {
                 keyboard = bottom > dp(100);
             }
             int height = v.getRootView().getHeight() - top - bottom;
-            int margin = Math.max(dp(22), (v.getRootView().getWidth() - left - right - dp(500)) / 2);
+            int width=v.getRootView().getWidth()-left-right;
+            boolean wide=width>dp(580) && width>height*1.35f;
+            if(wide!=split){split=wide;arrangeFace();}
+            int margin = Math.max(dp(22), (width - dp(split ? 880 : 500)) / 2);
             boolean compact = keyboard || height < dp(540);
-            v.setPadding(left + margin, top + dp(compact ? 0 : 28),
-                    right + margin, bottom + dp(compact ? 8 : 46));
+            v.setPadding(left + margin, top + dp(compact ? 0 : 14),
+                    right + margin, bottom + dp(compact ? 6 : 20));
             findViewById(R.id.header).setVisibility(height < dp(220) ? View.GONE : View.VISIBLE);
-            devices.setVisibility(height < dp(290) ? View.GONE : View.VISIBLE);
-            findViewById(R.id.hint).setVisibility(height < dp(340) ? View.GONE : View.VISIBLE);
+            devices.setVisibility(height < dp(350) || keyboard ? View.GONE : View.VISIBLE);
+            home.setPadding(0,0,0,dp(compact ? 8 : 36));
+            input.setMaxLines(height < dp(220) ? 1 : 3);
+            findViewById(R.id.hint).setVisibility(compact ? View.GONE : View.VISIBLE);
             findViewById(R.id.status).setVisibility(height < dp(290) ? View.GONE : View.VISIBLE);
             return bars;
         });
@@ -135,17 +148,39 @@ public class MainActivity extends Activity {
         });
     }
 
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if (orb!=null) orb.follow(event);
+        return super.dispatchTouchEvent(event);
+    }
+
     private void hideKeyboard() {
         input.clearFocus();
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(input.getWindowToken(), 0);
     }
 
+    private void arrangeFace(){
+        LinearLayout body=findViewById(R.id.body);
+        View panel=findViewById(R.id.panel);
+        body.setOrientation(split ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        if(split){
+            orb.setLayoutParams(new LinearLayout.LayoutParams(0,-1,.85f));
+            LinearLayout.LayoutParams right=new LinearLayout.LayoutParams(0,-1,1);
+            right.setMarginStart(dp(16));
+            panel.setLayoutParams(right);
+        } else {
+            orb.setLayoutParams(new LinearLayout.LayoutParams(-1,0,inConversation ? .25f : 1));
+            panel.setLayoutParams(new LinearLayout.LayoutParams(-1,inConversation ? 0 : -2,inConversation ? 1 : 0));
+        }
+    }
+
     private void showConversation(boolean show) {
         speech.cancel();
         hideKeyboard();
+        if(!split) orb.moveWithLayout();
         inConversation = show;
         home.setVisibility(show ? View.GONE : View.VISIBLE);
         conversation.setVisibility(show ? View.VISIBLE : View.GONE);
+        arrangeFace();
         FrameLayout.LayoutParams position = (FrameLayout.LayoutParams) history.getLayoutParams();
         position.gravity = Gravity.CENTER_VERTICAL | (show ? Gravity.START : Gravity.END);
         history.setLayoutParams(position);
@@ -303,9 +338,40 @@ public class MainActivity extends Activity {
         refreshDevices();
     }
 
+    
+    
+    private void reveal(int id,String text) {
+        TextView target=reply;
+        long now=SystemClock.uptimeMillis();
+        if(id>=0) cueAt=Math.max(now,cueAt+430);
+        Runnable display=()->{
+            boolean follow=!conversation.canScrollVertically(1);
+            if(playing==target){
+                orb.stream();
+                if(id>=0) orb.expression(id);
+            }
+            target.append(text);
+            if(follow) scrollToLast();
+        };
+        if(cueAt>now) playback.postAtTime(display,cueAt);
+        else display.run();
+    }
+
     private void finishReply() {
-        if (reply != null && watch != null) watch.mirror("done", "");
-        reply = null;
+        String pending=cues.finish();
+        if(reply==null) {
+            if(playing==null) orb.finishReply();
+            return;
+        }
+        if(!pending.isEmpty()) reveal(-1,pending);
+        TextView target=reply;
+        Runnable end=()->{
+            if(playing==target){playing=null;orb.finishReply();}
+        };
+        if(cueAt>SystemClock.uptimeMillis()) playback.postAtTime(end,cueAt);
+        else end.run();
+        if(watch!=null) watch.mirror("done", "");
+        reply=null;
     }
 
     private void receive(String json) {
@@ -315,10 +381,12 @@ public class MainActivity extends Activity {
                 case "delta" -> {
                     String text = data.optString("content");
                     if (text.isEmpty()) return;
-                    if (reply == null) reply = message("ASTROUS", "");
-                    boolean follow = !conversation.canScrollVertically(1);
-                    reply.append(text);
-                    if (follow) scrollToLast();
+                    if (reply == null) {
+                        playing=reply=message("ASTROUS", "");
+                        cueAt=0;
+                        orb.stream();
+                    }
+                    cues.feed(text,this::reveal);
                     if (watch!=null) watch.mirror("delta",text);
                 }
                 case "done" -> finishReply();
@@ -353,6 +421,8 @@ public class MainActivity extends Activity {
             message("我", text);
             if (inConversation) hideKeyboard();
             else showConversation(true);
+            playing=null;
+            orb.waitForReply();
         }
     }
 
@@ -404,6 +474,7 @@ public class MainActivity extends Activity {
     @Override protected void onDestroy() {
         if (connections != null) connections.dismiss();
         finishReply();
+        playback.removeCallbacksAndMessages(null);
         if (watch!=null) watch.changed=null;
         if (bound) unbindService(service);
         if (socket != null) socket.close(1000, "bye");

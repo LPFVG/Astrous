@@ -12,14 +12,14 @@ import java.util.ArrayList;
 
 
 final class Dictation {
-    private final VoiceView orb;
+    private final EyeView orb;
     private final TextView status, hint;
     private final EditText input;
     private SpeechRecognizer recognizer;
     private boolean listening;
     private final Runnable timeout = () -> finish("没有收到语音，请重试");
 
-    Dictation(VoiceView orb, TextView status, TextView hint, EditText input) {
+    Dictation(EyeView orb, TextView status, TextView hint, EditText input) {
         this.orb = orb;
         this.status = status;
         this.hint = hint;
@@ -74,7 +74,7 @@ final class Dictation {
     private void processing() {
         listening = false;
         orb.listen(false);
-        orb.setContentDescription("取消语音识别");
+        orb.recognizing();
         status.setText("正在识别");
         orb.removeCallbacks(timeout);
         orb.postDelayed(timeout, 8000);
@@ -94,7 +94,7 @@ final class Dictation {
             listening = true;
             orb.listen(true);
             status.setText("正在聆听");
-            hint.setText(R.string.example);
+            hint.setText("请说话，轻触结束聆听");
         }
         @Override public void onRmsChanged(float db) {
             if (recognizer == session && listening) orb.volume(db);

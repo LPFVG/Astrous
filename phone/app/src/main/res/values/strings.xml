@@ -2,9 +2,9 @@
     <string name="app_name">Astrous Phone</string>
     <string name="brand">ASTROUS</string>
     <string name="history">本次对话</string>
-    <string name="speak">开始语音输入</string>
+    <string name="eyes">轻点切换表情，按住拖动目光</string>
     <string name="ready">轻触说话</string>
-    <string name="example">“把这份文档在电脑上打开”</string>
+    <string name="example">轻点双眼换个表情，按住拖动目光</string>
     <string name="empty">还没有消息</string>
     <string name="compose">输入消息</string>
     <string name="send">发送</string>
