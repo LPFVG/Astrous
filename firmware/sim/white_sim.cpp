@@ -83,6 +83,21 @@ static void integration_test() {
     advance(500);
     int normal=area();
     require(normal>3100 && normal<3700,"unexpected neutral silhouette");
+    const Cue greeting[]={{EX_HAPPY,520,0,-2},{EX_CURIOUS,500,10,-4}};
+    play(greeting,2);
+    advance(370);
+    require(area()<1400,"remote smile missing");
+    advance(550);
+    require(area()>2900,"second cue did not open eyes");
+    advance(450);
+    require(abs(area()-normal)<110,"remote pose expired incorrectly");
+    play(greeting,2);
+    advance(240);
+    set_state(ST_LISTEN);advance(300);
+    require(area()>2800,"remote animation overrode listening");
+    set_state(ST_ARMED);advance(400);
+    require(abs(area()-normal)<110,"stale animation replay");
+    puts("Companion pose playback, expiry and voice preemption passed.");
     blink_now(); advance(16+64);
     require(area()<normal/5,"blink did not close");
     advance(150);
@@ -137,6 +152,22 @@ static void integration_test() {
             advance(33);
         }
     };
+    for(int sign:{1,-1}){
+        wake();
+        tilt(0,0,1,2);
+        for(int i=1;i<=4;++i) {
+            float angle=i*.06f;
+            imu_sample(sign*sinf(angle),0,cosf(angle),0,-sign*105,0);
+            advance(33);
+        }
+        auto offset=[left](){
+            lv_obj_update_layout(lv_screen_active());
+            return lv_obj_get_y(left)+raster::size/2-328;
+        };
+        require(offset()*sign < -3,"vertical gyro kick followed pitch");
+        tilt(.5f*sign,0,.8660254f,16);
+        require(offset()*sign < -17 && abs(center()-158)<3,"vertical gaze did not compensate pitch");
+    }
     wake();
     tilt(0,0,1,1);
     tilt(0,.5f,.8660254f,19);

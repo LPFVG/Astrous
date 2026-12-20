@@ -1,4 +1,5 @@
 #include "chat_ui.h"
+#include "anima_ui.h"
 #include "ble_phone.h"
 #include "esp_mac.h"
 #include "voice_codec.h"
@@ -15,6 +16,9 @@
 #include "mbedtls/base64.h"
 #include "esp_log.h"
 #include "esp_websocket_client.h"
+#include "esp_crt_bundle.h"
+#include <deque>
+#include "freertos/task.h"
 #include "esp_http_client.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -33,9 +37,9 @@ namespace {
 
 constexpr const char *TAG = "CHAT";
 constexpr const char *WS_URI =
-    "ws://YOUR_SERVER_HOST/ws?token=YOUR_RELAY_TOKEN";
+    "wss://astrous.ltd/ws?token=YOUR_RELAY_TOKEN";
 constexpr const char *ASR_URI =
-    "http://YOUR_SERVER_HOST/asr?token=YOUR_RELAY_TOKEN";
+    "https://astrous.ltd/asr?token=YOUR_RELAY_TOKEN";
 constexpr uint32_t CREAM = 0xF2EBDD;
 constexpr uint32_t NAVY = 0x1F2A44;
 extern "C" const lv_font_t cjk24;
@@ -50,7 +54,8 @@ std::atomic<bool> s_done{false};
 std::atomic<bool> s_error{false};
 std::mutex s_send_mu;
 char s_error_text[160] = {};
-bool s_stream_ready = false;
+bool s_stream_ready = false, s_follow_text = false;
+std::atomic<bool> s_follow_audio{false};
 bool s_partial_active = false;
 std::atomic<bool> s_waiting_final{false};
 std::atomic<uint32_t> s_waiting_at{0};
@@ -76,6 +81,69 @@ bool send_frame(const char *json,int timeout) {
     if (via_phone) return ble_phone::send_text(json);
     std::lock_guard<std::mutex> lock(s_send_mu);
     return esp_websocket_client_send_text(s_ws,json,strlen(json),pdMS_TO_TICKS(timeout))>0;
+}
+
+
+struct Packet {uint32_t epoch,at;std::string json;};
+std::mutex queueLock;
+std::deque<Packet> incomingAnima,outgoingAnima;
+std::atomic<uint32_t> epoch{1};
+TaskHandle_t animaWriter=nullptr;
+bool directReady=false;
+void resetDirect(){
+    std::lock_guard<std::mutex> lock(queueLock);
+    epoch++;
+    incomingAnima.clear();outgoingAnima.clear();
+}
+void writeAnima(void *){
+    for(;;){
+        ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+        for(;;){
+            Packet p;
+            {
+                std::lock_guard<std::mutex> lock(queueLock);
+                if(outgoingAnima.empty())break;
+                p=std::move(outgoingAnima.front());outgoingAnima.pop_front();
+            }
+            if(via_phone||epoch!=p.epoch||!chat_ui::ws_connected()||
+                uint32_t(esp_timer_get_time()/1000)-p.at>1000)continue;
+            esp_websocket_client_send_text(s_ws,p.json.c_str(),p.json.size(),pdMS_TO_TICKS(200));
+        }
+    }
+}
+void pollDirect(){
+    static uint32_t lastEpoch=0,lastPing=0;
+    if(via_phone)return;
+    if(lastEpoch!=epoch.load()){
+        lastEpoch=epoch.load();directReady=false;anima_ui::enable(false);
+    }
+    for(int i=0;i<5;i++){
+        Packet p;
+        {
+            std::lock_guard<std::mutex> lock(queueLock);
+            if(incomingAnima.empty())break;
+            p=std::move(incomingAnima.front());incomingAnima.pop_front();
+        }
+        if(p.epoch!=lastEpoch)continue;
+        auto f=cJSON_Parse(p.json.c_str());
+        if(!f)continue;
+        const char *kind=cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(f,"type"));
+        if(kind&&!strcmp(kind,"aw_ready")){
+            directReady=cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(f,"on"));
+            ESP_LOGI(TAG,"anima Wi-Fi ready=%d",int(directReady));
+            anima_ui::enable(directReady,true);
+        }else if(kind&&directReady){
+            if(!strcmp(kind,"aw_mode"))anima_ui::sync_mode(f);
+            else if(!strcmp(kind,"aw_act"))anima_ui::receive(f);
+            else if(!strcmp(kind,"aw_story")||!strcmp(kind,"aw_failed"))anima_ui::story(f);
+        }
+        cJSON_Delete(f);
+    }
+    if(!directReady)return;
+    if(lv_tick_elaps(lastPing)>60000){
+        chat_ui::send_anima(R"({"type":"ping"})");lastPing=lv_tick_get();
+    }
+    anima_ui::tick();
 }
 lv_timer_t *s_timer = nullptr;
 
@@ -126,10 +194,14 @@ void ensure_hint() {
 }
 
 void ui_timer(lv_timer_t *) {
+    pollDirect();
     {
-        bool ready = false; std::string txt;
-        { std::lock_guard<std::mutex> lock(s_mu); ready = s_stream_ready; if (ready) { txt = s_stream_text; s_stream_ready = false; s_stream_text.clear(); } }
-        if (ready && !txt.empty()) chat_ui::ask(txt.c_str());
+        bool ready = false,follow=false; std::string txt;
+        { std::lock_guard<std::mutex> lock(s_mu); ready = s_stream_ready; if (ready) { txt = s_stream_text; follow=s_follow_text; s_stream_ready = false; s_stream_text.clear(); } }
+        if (ready && !txt.empty()) {
+            if(follow){s_asr_busy=false;anima_ui::transcript(txt.c_str());}
+            else chat_ui::ask(txt.c_str());
+        }
     }
     const uint32_t now = lv_tick_get();
     if (s_waiting_final && (uint32_t)(now - s_waiting_at.load()) > (via_phone ? 45000u : 10000u)) {
@@ -246,7 +318,7 @@ void handle_frame(cJSON *root) {
             s_waiting_final = false;
             chat_ui::set_listening(false);
             if (cJSON_IsString(content) && content->valuestring[0]) {
-                s_stream_text = content->valuestring; s_stream_ready = true;
+                s_stream_text = content->valuestring; s_follow_text=s_follow_audio.load(); s_stream_ready = true;
             } else {
                 chat_ui::set_voice_status("NO SPEECH");
                 eyeui::set_state(eyeui::ST_ARMED);
@@ -300,10 +372,13 @@ void ws_event(void *, esp_event_base_t, int32_t event_id, void *event_data) {
     switch (event_id) {
         case WEBSOCKET_EVENT_CONNECTED:
             ESP_LOGI(TAG, "ws connected");
+            resetDirect();
+            chat_ui::send_anima(R"({"type":"aw_watch"})");
             send_scripts_request();
             break;
         case WEBSOCKET_EVENT_DISCONNECTED:
             ESP_LOGW(TAG, "ws disconnected");
+            resetDirect();
             {
                 std::lock_guard<std::mutex> lock(s_mu);
                 if (!s_done && (s_thinking || !s_reply.empty())) {
@@ -319,7 +394,12 @@ void ws_event(void *, esp_event_base_t, int32_t event_id, void *event_data) {
             if (!data || data->op_code != 0x01 || !data->data_ptr || data->data_len <= 0) break;
             cJSON *root = cJSON_ParseWithLength(data->data_ptr, data->data_len);
             if (!root) break;
-            handle_frame(root);
+            const char *type=cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root,"type"));
+            if(type&&!strncmp(type,"aw_",3)){
+                std::lock_guard<std::mutex> lock(queueLock);
+                if(incomingAnima.size()<8 && data->data_len<=1024)
+                    incomingAnima.push_back({epoch.load(),0,std::string(data->data_ptr,data->data_len)});
+            }else handle_frame(root);
             cJSON_Delete(root);
             break;
         }
@@ -332,6 +412,19 @@ void ws_event(void *, esp_event_base_t, int32_t event_id, void *event_data) {
 
 namespace chat_ui {
 bool relaying() { return via_phone; }
+bool send_anima(const char *json){
+    if(!json||!ws_connected())return false;
+    if(via_phone)return ble_phone::send_text(json);
+    if(!animaWriter || strlen(json)>768)return false;
+    {
+        std::lock_guard<std::mutex> lock(queueLock);
+        constexpr char sample[]=R"({"type":"aw")";
+        if(outgoingAnima.size()>=6||(!outgoingAnima.empty()&&!strncmp(json,sample,sizeof(sample)-1)))return false;
+        outgoingAnima.push_back({epoch.load(),uint32_t(esp_timer_get_time()/1000),json});
+    }
+    xTaskNotifyGive(animaWriter);
+    return true;
+}
 void direct_socket(bool enable) {
     if (!s_ws || socket_started==enable) return;
     if (enable) socket_started=esp_websocket_client_start(s_ws)==ESP_OK;
@@ -352,6 +445,10 @@ void relay_online(bool online) {
 }
 void route_phone(bool enabled) {
     relay_online(false);
+    if(via_phone!=enabled){
+        if(directReady)anima_ui::enable(false);
+        directReady=false;resetDirect();
+    }
     via_phone=enabled;
 }
 void receive_relay(cJSON *frame) {
@@ -361,15 +458,20 @@ void receive_relay(cJSON *frame) {
 void init() {
     esp_websocket_client_config_t cfg = {};
     cfg.uri = WS_URI;
+    cfg.task_stack=6144;
+    cfg.buffer_size=2048;
     cfg.reconnect_timeout_ms = 3000;
     cfg.network_timeout_ms = 10000;
-    cfg.cert_pem = nullptr;
-    cfg.skip_cert_common_name_check = true;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
     cfg.disable_auto_reconnect = false;
     s_ws = esp_websocket_client_init(&cfg);
     if (!s_ws) {
         ESP_LOGE(TAG, "ws init failed");
         return;
+    }
+    if(xTaskCreate(writeAnima,"anima_tx",4608,nullptr,4,&animaWriter)!=pdPASS){
+        animaWriter=nullptr;
+        ESP_LOGE(TAG,"anima writer unavailable");
     }
     esp_websocket_register_events(s_ws, WEBSOCKET_EVENT_ANY, ws_event, nullptr);
     if (!via_phone) direct_socket(true);
@@ -397,14 +499,15 @@ void set_voice_status(const char *text) {
     }
 }
 
-void ask_audio(const int16_t *pcm, size_t samples) {
+void ask_audio(const int16_t *pcm, size_t samples,bool follow) {
     if (!pcm || samples == 0) return;
     if (via_phone) {
-        start_audio_stream();
+        start_audio_stream(follow);
         for (size_t i=0;i<samples;i+=1024) send_audio_chunk(pcm+i,std::min<size_t>(1024,samples-i));
         end_audio_stream();
         return;
     }
+    const uint32_t audioEpoch=epoch.load();
     s_asr_busy = true;
     if (!chat_ui::ws_connected()) {
         set_voice_status("OFFLINE");
@@ -443,8 +546,7 @@ void ask_audio(const int16_t *pcm, size_t samples) {
     cfg.url = ASR_URI;
     cfg.timeout_ms = 25000;
     cfg.buffer_size = 4096;
-    cfg.cert_pem = nullptr;
-    cfg.skip_cert_common_name_check = true;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     char resp[1024] = {};
     bool ok = false;
@@ -471,6 +573,13 @@ void ask_audio(const int16_t *pcm, size_t samples) {
     cJSON_Delete(root);
     if (text.empty()) { set_voice_status("NO SPEECH"); s_asr_busy = false; return; }
     set_voice_status("HEARD");
+    if(follow){
+        std::lock_guard<std::mutex> lock(s_mu);
+        if(audioEpoch==epoch.load()&&!via_phone){
+            s_stream_text=text;s_follow_text=true;s_stream_ready=true;
+        }else s_asr_busy=false;
+        return;
+    }
     s_asr_busy = false;
     ask(text.c_str());
 }
@@ -480,11 +589,21 @@ static void send_json_raw(const char *text, size_t len) {
     if (len) send_frame(text,20);
 }
 
-void start_audio_stream() {
+bool present_story(const char *text,int face) {
+    if (!text || !*text || face<0 || face>=eyeui::EX_COUNT || is_busy())return false;
+    const std::string tagged=std::string("[")+eyeui::motion::spec(eyeui::Expr(face)).name+"]"+text;
+    set_voice_status("");
+    s_presenting=true;
+    reply_ui::start(watchface::answer_layer(),tagged,lv_tick_get());
+    return true;
+}
+
+void start_audio_stream(bool follow) {
+    s_follow_audio=follow;
     if (via_phone) {
         encoder={};
         encoded_samples=0;
-        mic_failed=!send_frame(R"({"type":"mic_begin"})",20);
+        mic_failed=!send_frame(follow ? R"({"type":"mic_begin","follow":true})" : R"({"type":"mic_begin"})",20);
         return;
     }
     if (!chat_ui::ws_connected()) return;

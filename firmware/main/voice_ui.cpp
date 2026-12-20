@@ -18,6 +18,7 @@
 
 #include "chat_ui.h"
 #include "eye_ui.h"
+#include "anima_ui.h"
 
 namespace {
 constexpr const char *TAG = "VOICE";
@@ -34,6 +35,7 @@ int s_rec_len = 0;
 bool s_recording = false;
 uint32_t s_rec_at = 0;
 volatile bool s_wake = false;
+std::atomic<uint32_t> manualAt{0};
 std::atomic<bool> s_running{false}, s_audio_active{false};
 
 bool init_audio() {
@@ -86,7 +88,7 @@ void audio_task(void *) {
         return;
     }
     ESP_LOGI(TAG, "audio loops chunk=%d max=%d", wn_chunk, REC_MAX);
-    bool stream=false;
+    bool stream=false,follow=false;
     while (s_running) {
         if (esp_codec_dev_read(s_mic, inter, in_chunk * 4 * (int)sizeof(int16_t)) != ESP_CODEC_DEV_OK) {
             vTaskDelay(pdMS_TO_TICKS(10));
@@ -103,15 +105,11 @@ void audio_task(void *) {
         for (int i = 0; i < wn_chunk; ++i) {
             
             const int k = (i * 3) / 2 * 4;
-            mono[i] = (int16_t)(((int32_t)inter[k] + (int32_t)inter[k + 1]) / 2);
+            mono[i] = (int16_t)(((int32_t)inter[k] + (int32_t)inter[k + 2]) / 2);
         }
 
-        static uint32_t level_at = 0;
         const uint32_t tick = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
-        if (tick - level_at >= 1000) {
-            level_at = tick;
-            ESP_LOGI(TAG, "mic peak=%d/%d/%d/%d", peak[0], peak[1], peak[2], peak[3]);
-        }
+        if (!s_recording) anima_ui::sample_audio(peak[0],peak[2],inter,in_chunk);
 
         
         
@@ -126,13 +124,16 @@ void audio_task(void *) {
         }
         connecting_hint = false;
 
-        if (!s_recording && !chat_ui::is_busy() && s_wn->detect(s_wn_data, mono) == WAKENET_DETECTED) {
-            ESP_LOGI(TAG, "WAKE: Hi ESP");
+        const uint32_t request=manualAt.exchange(0);
+        const bool manual=request && tick-request<650;
+        if (!s_recording && !chat_ui::is_busy() &&
+            (manual || s_wn->detect(s_wn_data, mono) == WAKENET_DETECTED)) {
+            ESP_LOGI(TAG, "WAKE: %s",manual ? "talk button" : "Hi ESP");
             s_wake = true;
             s_recording = true;
             s_rec_len = 0;
-            stream=chat_ui::relaying();
-            if (stream) chat_ui::start_audio_stream();
+            stream=chat_ui::relaying();follow=manual;
+            if (stream) chat_ui::start_audio_stream(manual);
             s_rec_at = tick;
             chat_ui::set_listening(true);
             eyeui::set_state(eyeui::ST_LISTEN);
@@ -149,7 +150,7 @@ void audio_task(void *) {
             continue;
         }
         if (s_recording) {
-            eyeui::set_amplitude(std::max(peak[0], peak[1]) / 12000.f);
+            eyeui::set_amplitude(std::max(peak[0], peak[2]) / 12000.f);
             const int room = REC_MAX - s_rec_len;
             const int n = std::min(wn_chunk, room);
             if (n > 0) {
@@ -163,7 +164,7 @@ void audio_task(void *) {
                 chat_ui::set_listening(false);
                 eyeui::set_state(eyeui::ST_THINK);
                 if (stream) chat_ui::end_audio_stream();
-                else chat_ui::ask_audio(s_rec, (size_t)s_rec_len);
+                else chat_ui::ask_audio(s_rec, (size_t)s_rec_len,follow);
                 if (!chat_ui::is_busy() && eyeui::state() == eyeui::ST_THINK)
                     eyeui::set_state(eyeui::ST_ARMED);
                 ESP_LOGI(TAG, "record done %d samples", s_rec_len);
@@ -193,7 +194,7 @@ void init() {
     if (!init_models()) { ESP_LOGE(TAG, "model init failed"); stop(); return; }
     s_running = true;
     s_audio_active=true;
-    BaseType_t ok = xTaskCreatePinnedToCore(audio_task, "voice", 6144, nullptr, 4, nullptr, 0);
+    BaseType_t ok = xTaskCreatePinnedToCore(audio_task, "voice", 9216, nullptr, 4, nullptr, 0);
     if (ok != pdPASS) {
         ESP_LOGE(TAG, "audio task create failed");
         s_audio_active=false;
@@ -205,7 +206,14 @@ void init() {
 
 bool is_running() { return s_running; }
 
+bool listen_once() {
+    if (!s_running || !chat_ui::ws_connected() ||
+        chat_ui::is_busy() || eyeui::state()!=eyeui::ST_ARMED) return false;
+    manualAt=(uint32_t)(xTaskGetTickCount()*portTICK_PERIOD_MS);
+    return true;
+}
 void stop() {
+    manualAt=0;
     s_running=false;
     
     while (s_audio_active) vTaskDelay(1);

@@ -8,6 +8,10 @@
             android:layout_gravity="center" android:gravity="center" android:text="@string/brand"
             android:textStyle="bold" android:textSize="18sp" android:letterSpacing="0.17"
             android:textColor="@color/ink"/>
+        <ImageButton android:id="@+id/mind" android:layout_width="48dp" android:layout_height="48dp"
+            android:layout_gravity="start|center_vertical" android:src="@drawable/mind"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="内心世界"/>
         <ImageButton android:id="@+id/history" android:layout_width="48dp" android:layout_height="48dp"
             android:layout_gravity="end|center_vertical" android:src="@drawable/history"
             android:background="?android:attr/selectableItemBackgroundBorderless"

@@ -16,6 +16,9 @@ static lv_obj_t *canvas[2]={}, *clock_chars[5]={}, *clock_box=nullptr, *caption=
 static uint32_t *pixels[2]={};
 static raster::Atlas *atlas=nullptr;
 static Player player;
+static Cue sequence[3],reaction{};
+static uint32_t cueAt=0;
+static int cueCount=0;
 static std::atomic<State> requestedState{ST_IDLE};
 static std::atomic<Expr> requestedExpr{EX_COUNT}, requestedGesture{EX_COUNT};
 static std::atomic<int> level{0};
@@ -59,7 +62,7 @@ static float prev_ax=0,prev_ay=0,prev_az=0,prev_gx=0,prev_gy=0,prev_gz=0;
 static uint32_t snap_cand_at = 0;    
 static uint32_t snap_cool    = 0;    
 #define GAZE_SIGN_X   (+1.0f)   
-#define GAZE_SIGN_Y   (+1.0f)   
+#define GAZE_SIGN_Y   (-1.0f)   
 #define GAZE_PX_PER_DEG   1.05f 
 #define GAZE_DEAD_DEG     1.5f  
 #define LOCK_LIMIT_X      30.0f
@@ -68,6 +71,8 @@ static uint32_t snap_cool    = 0;
 static float lock_x = 0.0f, lock_y = 0.0f;   
 static float touch_x = 0.0f, touch_y = 0.0f;
 static uint32_t touch_until = 0;
+static int sound_x=0;
+static uint32_t sound_at=0;
 static uint32_t lock_ms = 0;
 
 static inline float lock_dt() {
@@ -245,6 +250,14 @@ void set_reply_expression(Expr e) {
   }
 }
 void typing_pulse() { typeKick=1; }
+void play(const Cue *poses,int n) {
+  cueCount=0;
+  if (!poses || n<1 || n>3 || paused || state()!=ST_ARMED || shaking ||
+      replyExpr!=EX_COUNT || explicitExpr!=EX_NEUTRAL || gesture!=EX_NEUTRAL) return;
+  for(int i=0;i<n;++i) sequence[i]=poses[i];
+  cueCount=n;
+  cueAt=lv_tick_get();
+}
 void blink_now() { blinkRequested=true; }
 void note_touch() { if (st==ST_ARMED) st_enter=lv_tick_get(); }
 void set_charging(bool on) { charging=on; }
@@ -318,7 +331,17 @@ void say(const char *s) {
   cap_expire = now_ms + 9000;
 }
 
+void sound_glance(int x) {
+  const uint32_t now=lv_tick_get();
+  if (!x) { sound_x=0; return; }
+  if (paused || state()!=ST_ARMED || shaking || int32_t(touch_until-now)>0) return;
+  sound_x=clampi(x,-26,26);
+  sound_at=now;
+  rebase();
+}
+
 void look_at(int x, int y) {
+  sound_x=0;
   
   touch_x = (float)clampi((x - LCD_W / 2) * 26 / (LCD_W / 2), -26, 26);
   touch_y = (float)clampi((y - EYE_CY) * 16 / (LCD_H / 2), -16, 16);
@@ -337,13 +360,16 @@ void set_eye_alpha(uint8_t a) {
 void set_paused(bool p) {
   if (p==paused) return;
   paused=p;
+  cueCount=0;
   if (paused) {
+    reaction={};
     set_state(ST_IDLE);
     st=ST_IDLE;
     player=Player{};
     explicitExpr=gesture=EX_NEUTRAL;
     requestedExpr.store(EX_COUNT);
     requestedGesture.store(EX_COUNT);
+    sound_x=0;
     snap_cand_at=shake_hits=blinkDuration=touch_until=0;
     blinkRequested=false;
     idleMix=listenMix=thinkMix=typeKick=amp=0;
@@ -376,7 +402,10 @@ void imu_sample(float ax, float ay, float az,
   {
     const float kg = 1.0f - expf(-dt0 / 0.09f);
     gyro_lp_x += (gxr - gyro_lp_x) * kg;
-    gyro_lp_y += (gyr - gyro_lp_y) * kg;
+    
+    
+    const float pitch_rate=(ay*gzr-az*gyr)/std::max(.2f,sqrtf(ay*ay+az*az));
+    gyro_lp_y += (GAZE_SIGN_Y * pitch_rate - gyro_lp_y) * kg;
     imu_x = clampf(gyro_lp_x * 0.18f, -18.0f, 18.0f);
     imu_y = clampf(gyro_lp_y * 0.18f, -14.0f, 14.0f);
   }
@@ -612,16 +641,25 @@ static void glance() {
 static void gaze(Expr e,uint32_t elapsed) {
   bool locked=e==EX_DEAD || e==EX_FOCUS || e==EX_SHAKE || e==EX_SNAP;
   float tx=0,ty=0;
+  if (locked || st!=ST_ARMED || now_ms-sound_at>=520) sound_x=0;
   if (!locked && (st==ST_ARMED || st==ST_IDLE)) {
     if (int32_t(touch_until-now_ms)>0) {
       tx=touch_x;
       ty=touch_y;
+    } else if (sound_x) {
+      tx=sound_x;
+      ty=-2;
     } else {
       
       
       const float age=now_ms-lock_ms;
       float kick=age<70 ? 1 : expf(-(age-70)/90.f);
-      if (e==EX_NEUTRAL && (st==ST_ARMED || !charging) && !player.moving(now_ms)) {
+      if (reaction.face!=EX_NEUTRAL) {
+        
+        const bool directed=reaction.x || reaction.y;
+        tx=directed?reaction.x:wander_x+micro_x;
+        ty=directed?reaction.y:wander_y+micro_y;
+      } else if (e==EX_NEUTRAL && (st==ST_ARMED || !charging) && !player.moving(now_ms)) {
         glance();
         tx=wander_x+micro_x;
         ty=wander_y+micro_y;
@@ -703,6 +741,18 @@ void tick() {
   update_text(dt);
   update_burn_in();
   Expr e=active_expression();
+  reaction={};
+  if (e!=EX_NEUTRAL || st!=ST_ARMED || replyExpr!=EX_COUNT) cueCount=0;
+  uint32_t elapsed=now_ms-cueAt;
+  for (int i=0;i<cueCount;i++) {
+    if (elapsed<sequence[i].ms) {
+      reaction=sequence[i];
+      e=reaction.face;
+      break;
+    }
+    elapsed-=sequence[i].ms;
+    if (i+1==cueCount) cueCount=0;
+  }
   if (e!=player.target) {
     player.change(e,now_ms);
     nextBlink=now_ms+random(3000,6001);

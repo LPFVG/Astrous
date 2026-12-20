@@ -1,6 +1,7 @@
 package main
 
 import (
+	"dsrelay/anima"
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
@@ -65,6 +66,10 @@ type apRssi struct {
 }
 
 type clientFrame struct {
+	Packed string `json:"b,omitempty"`
+	Mode   *int   `json:"mode,omitempty"`
+	anima.Sample
+	Round    int             `json:"n,omitempty"`
 	Type     string          `json:"type"`
 	MAC      string          `json:"mac,omitempty"`
 	APs      []apRssi        `json:"aps,omitempty"`
@@ -1988,6 +1993,40 @@ func asrStreamCall(path, sid string, body []byte) (map[string]any, error) {
 	return out, nil
 }
 
+
+
+var companion *anima.Engine
+
+func companionTopics() ([]string, []string) {
+	key := sessionKey(nil, "")
+	fields := memoryFields(key)
+	approved := []string{}
+	for _, name := range []string{"anima_topics", "interests", "hobbies", "兴趣", "爱好"} {
+		approved = append(approved, fields[name])
+	}
+	s := getSession(key)
+	recent := []string{}
+	if s.mu.TryLock() {
+		defer s.mu.Unlock()
+		for i := len(s.History)-1; i >= 0 && len(recent)<4; i-- {
+			if s.History[i]["role"] == "user" {
+				if text, ok := s.History[i]["content"].(string); ok {
+					recent = append(recent, text)
+				}
+			}
+		}
+	}
+	return anima.Tags(approved), anima.Tags(recent)
+}
+
+func appendCompanion(s *Session, intro string, turn anima.Turn) {
+	if intro != "" {
+		s.History = append(s.History, map[string]any{"role":"assistant","content":intro})
+	}
+	s.History = append(s.History, map[string]any{"role":"user","content":turn.User},
+		map[string]any{"role":"assistant","content":turn.Answer})
+}
+
 func wsHandler(w http.ResponseWriter, r *http.Request) {
 	if relayToken != "" && r.URL.Query().Get("token") != relayToken {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -2008,6 +2047,38 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 	asrSID := ""
 	key := sessionKey(nil, r.RemoteAddr)
 	conn.SetReadLimit(128 * 1024)
+	peer := &anima.Peer{Send: func(a anima.Action) {
+		
+		if !mu.TryLock() { return }
+		defer mu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(350 * time.Millisecond))
+		_ = conn.WriteJSON(a)
+	}}
+	ownerKey := key
+	peer.Remember = func(intro string, turn anima.Turn) {
+		session := getSession(ownerKey)
+		session.mu.Lock()
+		defer session.mu.Unlock()
+		appendCompanion(session,intro,turn)
+		saveSession(ownerKey, session)
+	}
+	awOnly := false
+	watchDirect := false
+	if companion != nil {
+		defer companion.Unsubscribe(peer)
+		defer companion.Close(peer)
+	}
+	subscribe := func() {
+		updates := companion.Subscribe(peer, time.Now())
+		go func() {
+			for state := range updates {
+				if writeJSON(conn, &mu, state) != nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}()
+	}
 
 	for {
 		conn.SetReadDeadline(time.Now().Add(300 * time.Second))
@@ -2015,7 +2086,50 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 		if err := conn.ReadJSON(&f); err != nil {
 			return
 		}
+		if awOnly || (watchDirect && (f.Type == "aw" || strings.HasPrefix(f.Type, "aw_"))) {
+			switch f.Type {
+			case "aw_mind":
+				if awOnly {
+					_ = writeJSON(conn, &mu, companion.Journal(peer, time.Now()))
+				}
+			case "aw_set":
+				if f.Mode != nil {
+					companion.SetMode(peer, *f.Mode, time.Now())
+				}
+			case "aw_more":
+				companion.Discuss(peer, f.T, 0, "", time.Now())
+			case "aw_reply":
+				if f.Round > 0 {
+					companion.Discuss(peer, f.T, f.Round, f.Text, time.Now())
+				}
+			case "aw_seen":
+				companion.Seen(peer, f.T, f.Round, time.Now())
+			case "aw_cancel":
+				companion.Cancel(peer, f.T)
+			case "aw":
+				if watchDirect {
+					f.Sample = anima.WatchSample(f.Packed)
+				}
+				companion.Feed(peer, f.Sample, time.Now())
+			case "aw_off":
+				companion.Close(peer)
+			case "ping":
+				_ = writeJSON(conn, &mu, serverFrame{Type: "pong"})
+			}
+			continue
+		}
+		if companion != nil && (f.Type == "audio_start" || f.Type == "user" || f.Type == "chat" || f.Type == "reset") {
+			companion.Interrupt()
+		}
 		switch f.Type {
+		case "aw_begin", "aw_watch":
+			awOnly = companion != nil && f.Type == "aw_begin"
+			watchDirect = companion != nil && f.Type == "aw_watch"
+			_ = writeJSON(conn, &mu, map[string]any{"type": "aw_ready", "on": companion != nil})
+			if companion != nil {
+				log.Printf("anima ready direct=%t", watchDirect)
+				subscribe()
+			}
 		case "ping":
 			_ = writeJSON(conn, &mu, serverFrame{Type: "pong"})
 		case "mouse":
@@ -2141,6 +2255,11 @@ func main() {
 	loadStores()
 	loadPCs()
 	loadDesignSkill()
+	if os.Getenv("ANIMA_ENABLED") != "0" && relayToken != "" {
+		api := anima.API{Base: baseURL, Key: apiKey, Model: model}
+		companion = anima.New("/var/lib/ds-relay/anima.json", api.Direct, companionTopics)
+		companion.SetExplorer(api.Explore)
+	}
 	http.HandleFunc("/healthz", health)
 	http.HandleFunc("/metrics", metrics)
 	http.HandleFunc("/ws", wsHandler)

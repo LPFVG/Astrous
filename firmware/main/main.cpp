@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <atomic>
 #include <cstdio>
@@ -25,6 +26,7 @@
 #include "qmi8658.h"
 
 #include "eye_ui.h"
+#include "anima_ui.h"
 #include "v52_face.h"
 #include "watch_face.h"
 #include "wifi_ui.h"
@@ -108,6 +110,7 @@ static void imu_task(void *) {
             const ImuFrame f{d.accelX*.001f,d.accelY*.001f,d.accelZ*.001f,d.gyroX,d.gyroY,d.gyroZ};
             
             if (!haptic::motor_on()) activity::sample(f.ax,f.ay,f.az);
+            anima_ui::sample_motion(f.ax,f.ay,f.az,low?-1.f:std::max({fabsf(d.gyroX),fabsf(d.gyroY),fabsf(d.gyroZ)}));
             if (!low) {
                 portENTER_CRITICAL(&s_imu_lock);
                 s_frame=f;
@@ -380,6 +383,7 @@ static void launch_radio(Radio op) {
     if (s_launch_failed) s_radio=op==Radio::Starting ? Radio::Failed : Radio::StopFailed;
 }
 static void reset_session() {
+    anima_ui::enable(false);
     handshake=server_online=discard_line=false;
     incoming.clear();
     chat_ui::relay_online(false);
@@ -394,7 +398,17 @@ static void phone_frame(const char *line) {
         handshake=true;
         server_online=cJSON_IsTrue(cJSON_GetObjectItem(frame,"online"));
         chat_ui::relay_online(server_online);
+        if (!server_online) anima_ui::enable(false);
         ESP_LOGI("PHONE","secure link ready, server online=%d",server_online);
+    } else if (handshake && server_online && type && !strcmp(type,"aw_link")) {
+        anima_ui::enable(cJSON_IsTrue(cJSON_GetObjectItem(frame,"on")),
+                         cJSON_IsTrue(cJSON_GetObjectItem(frame,"v2")));
+    } else if (handshake && server_online && type && !strcmp(type,"aw_mode")) {
+        anima_ui::sync_mode(frame);
+    } else if (handshake && server_online && type && !strcmp(type,"aw_act")) {
+        anima_ui::receive(frame);
+    } else if (handshake && server_online && type && (!strcmp(type,"aw_story") || !strcmp(type,"aw_failed"))) {
+        anima_ui::story(frame);
     } else if (handshake && type && !strcmp(type,"notice")) {
         auto id=cJSON_GetObjectItemCaseSensitive(frame,"ongoing");
         messages_ui::post(field("app"),field("title"),field("text"),field("time"),
@@ -466,6 +480,7 @@ static void phone_poll_cb(lv_timer_t *) {
         }
         ble_phone::pump();
         drain_phone();
+        if (handshake && server_online) anima_ui::tick();
         if (server_online) relay_ui::update(true,"中继在线","语音和对话由手机转发。\n返回表盘后继续运行。",true);
         else relay_ui::update(true,"手机已连接",handshake ? "正在连接服务器，仍可接收通知。" : "正在与手机同步。");
     } else if (ble_phone::link()==ble_phone::Link::Subscribing) {
@@ -627,6 +642,11 @@ extern "C" void app_main(void) {
 
     bsp_display_lock(0);
     settings_ui::init();
+    settings_ui::on_mode([](int mode){
+        char msg[40];
+        snprintf(msg,sizeof(msg),R"({"type":"aw_set","mode":%d})",mode);
+        return chat_ui::send_anima(msg);
+    });
     relay_ui::init(set_phone_mode,ble_phone::confirm);
     watchface::init();
     eyeui::init();
@@ -645,13 +665,20 @@ extern "C" void app_main(void) {
             event!=LV_EVENT_RELEASED && event!=LV_EVENT_LONG_PRESSED) return;
         static lv_point_t start;
         static bool moved=false;
+        static int excursion=0;
+        static uint32_t began=0;
         auto dev=lv_indev_active();
         if (!dev || dial_covered() || chat_ui::is_busy()) return;
         lv_point_t p;
         lv_indev_get_point(dev,&p);
-        if (event==LV_EVENT_PRESSED) { start=p; moved=false; return; }
+        if (event==LV_EVENT_PRESSED) { start=p; moved=false; excursion=0; began=lv_tick_get(); return; }
         int dx=abs(p.x-start.x), dy=p.y-start.y;
+        excursion=std::max(excursion,dx);
         if (dx>18 || abs(dy)>18) moved=true;
+        if (event==LV_EVENT_LONG_PRESSED && !moved && anima_ui::dismiss()) {
+            lv_indev_wait_release(dev);
+            return;
+        }
         if (event==LV_EVENT_LONG_PRESSED && !moved) {
             lv_indev_wait_release(dev);
             settings_ui::open();
@@ -660,6 +687,11 @@ extern "C" void app_main(void) {
             else settings_ui::open();
         } else if (event==LV_EVENT_RELEASED && start.x-p.x>90 && dx>abs(dy)*2) {
             messages_ui::open();
+        } else if (event==LV_EVENT_RELEASED && start.x>=90 && start.x<=320 &&
+                   start.y>=260 && start.y<=396 && abs(dy)<55 && dx<90) {
+            if (!moved || (excursion>=24 && lv_tick_elaps(began)>=160))
+                anima_ui::contact(moved);
+            return;
         } else return;
         haptic::click();
     },LV_EVENT_ALL,nullptr);
@@ -680,7 +712,10 @@ extern "C" void app_main(void) {
         s_notice_wake=true;
         lv_timer_ready(s_display_timer);
     });
-    lv_timer_create([](lv_timer_t *) { haptic::tick(); }, 20, nullptr);
+    lv_timer_create([](lv_timer_t *) {
+        haptic::tick();
+        anima_ui::reflex_tick(!s_aod_active && !s_mouse_mode && !dial_covered());
+    }, 20, nullptr);
     lv_timer_create([](lv_timer_t *) {
         if (s_mouse_mode) {
             ESP_LOGI("MOUSE", "active ble_connected=%d adv=%d", ble_mouse::connected() ? 1 : 0, ble_mouse::advertising() ? 1 : 0);

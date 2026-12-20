@@ -73,3 +73,16 @@ target_sources(settings_sim PRIVATE ../main/relay_ui.cpp ../main/messages_ui.cpp
 
 add_executable(step_test step_test.cpp)
 target_include_directories(step_test PRIVATE ../main)
+
+find_library(CJSON_LIBRARY NAMES cjson)
+find_path(CJSON_HEADERS cJSON.h PATH_SUFFIXES cjson)
+if(CJSON_LIBRARY AND CJSON_HEADERS)
+    get_target_property(DIAL_SOURCES white_sim SOURCES)
+    list(REMOVE_ITEM DIAL_SOURCES white_sim.cpp)
+    add_executable(anima_sim anima_sim.cpp ../main/anima_ui.cpp ${DIAL_SOURCES}
+        ../main/fonts/ui_18.c ../main/fonts/ui_30.c)
+    target_include_directories(anima_sim PRIVATE . ../main stub ${CJSON_HEADERS})
+    target_compile_definitions(anima_sim PRIVATE WHITE_SIM=1)
+    target_compile_options(anima_sim PRIVATE -UNDEBUG)
+    target_link_libraries(anima_sim PRIVATE lvgl ${CJSON_LIBRARY})
+endif()

@@ -142,11 +142,13 @@ inline lv_obj_t *header(lv_obj_t *p, const char *name) {
 }
 inline void emblem(lv_obj_t *p, const char *symbol, uint32_t color=NAVY) {
     for (int d : {150,126}) {
-        auto ring=box(p,205-d/2,150-d/2,d,d,CREAM,d/2);
+        auto ring=box(p,0,0,d,d,CREAM,d/2);
+        lv_obj_align(ring,LV_ALIGN_TOP_MID,0,150-d/2);
         lv_obj_set_style_border_width(ring,1,0);
         lv_obj_set_style_border_color(ring,lv_color_hex(LINE),0);
     }
-    auto core=box(p,155,100,100,100,color,50);
+    auto core=box(p,0,0,100,100,color,50);
+    lv_obj_align(core,LV_ALIGN_TOP_MID,0,100);
     lv_obj_center(label(core,symbol,&lv_font_montserrat_40,CREAM,0,0));
     motion(core,8,0);
 }

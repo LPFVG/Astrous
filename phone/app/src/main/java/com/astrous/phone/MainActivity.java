@@ -69,7 +69,9 @@ public class MainActivity extends Activity {
     private long cueAt;
     private EditText input;
     private TextView devices, title, reply;
-    private ImageButton history;
+    private ImageButton history, mindButton;
+    private MindPage mind;
+    private boolean resumed;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -91,6 +93,8 @@ public class MainActivity extends Activity {
             getPreferences(MODE_PRIVATE).edit().putString("deviceId", deviceId).apply();
         }
         configureLayout();
+        mindButton=findViewById(R.id.mind);
+        mindButton.setOnClickListener(v -> showMind(mind==null));
         history.setOnClickListener(v -> showConversation(!inConversation));
         devices.setOnClickListener(v -> showConnections());
         input.setOnFocusChangeListener((v, focused) -> { if (focused) speech.cancel(); });
@@ -136,7 +140,7 @@ public class MainActivity extends Activity {
             v.setPadding(left + margin, top + dp(compact ? 0 : 14),
                     right + margin, bottom + dp(compact ? 6 : 20));
             findViewById(R.id.header).setVisibility(height < dp(220) ? View.GONE : View.VISIBLE);
-            devices.setVisibility(height < dp(350) || keyboard ? View.GONE : View.VISIBLE);
+            devices.setVisibility(mind!=null || height < dp(350) || keyboard ? View.GONE : View.VISIBLE);
             home.setPadding(0,0,0,dp(compact ? 8 : 36));
             input.setMaxLines(height < dp(220) ? 1 : 3);
             findViewById(R.id.hint).setVisibility(compact ? View.GONE : View.VISIBLE);
@@ -149,7 +153,7 @@ public class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
-        if (orb!=null) orb.follow(event);
+        if (orb!=null && mind==null) orb.follow(event);
         return super.dispatchTouchEvent(event);
     }
 
@@ -173,7 +177,34 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void showMind(boolean open) {
+        speech.cancel();
+        hideKeyboard();
+        if(open){
+            mind=new MindPage(this);
+            root.addView(mind,new LinearLayout.LayoutParams(-1,0,1));
+            mind.setAlpha(0);
+            mind.setTranslationY(dp(12));
+            mind.animate().alpha(1).translationY(0).setDuration(240).start();
+            refreshMind();
+        }else{
+            mind.stop();
+            root.removeView(mind);
+            mind=null;
+        }
+        findViewById(R.id.body).setVisibility(open?View.GONE:View.VISIBLE);
+        devices.setVisibility(open?View.GONE:View.VISIBLE);
+        history.setVisibility(open?View.GONE:View.VISIBLE);
+        mindButton.setImageResource(open?R.drawable.back:R.drawable.mind);
+        mindButton.setContentDescription(open?"返回语音首页":"内心世界");
+        title.setText(open?"内心世界":getString(R.string.brand));
+        root.requestApplyInsets();
+    }
+    private void refreshMind(){
+        if(mind!=null && resumed)mind.bind(watch==null?null:watch.companion);
+    }
     private void showConversation(boolean show) {
+        mindButton.setVisibility(show?View.GONE:View.VISIBLE);
         speech.cancel();
         hideKeyboard();
         if(!split) orb.moveWithLayout();
@@ -196,6 +227,7 @@ public class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (speech.active()) speech.cancel();
+        else if (mind!=null) showMind(false);
         else if (inConversation) showConversation(false);
         else super.onBackPressed();
     }
@@ -277,6 +309,7 @@ public class MainActivity extends Activity {
     }
 
     private void refreshDevices() {
+        refreshMind();
         String label = "W1  ·  " + (watch==null ? "未连接" : watch.status());
         devices.setText(label);
         devices.setContentDescription(label + "，管理设备连接");
@@ -296,6 +329,31 @@ public class MainActivity extends Activity {
         CompoundButton sync=connections.findViewById(R.id.syncAll);
         sync.setEnabled(access);
         sync.setChecked(access && MessageListener.syncEnabled(this));
+        CompoundButton anima=connections.findViewById(R.id.anima);
+        CompoundButton memory=connections.findViewById(R.id.animaMemory);
+        RadioGroup modes=connections.findViewById(R.id.animaMode);
+        CompanionRelay c=watch==null?null:watch.companion;
+        anima.setOnCheckedChangeListener(null);
+        memory.setOnCheckedChangeListener(null);
+        modes.setOnCheckedChangeListener(null);
+        anima.setEnabled(c!=null);anima.setChecked(c!=null&&c.enabled());
+        memory.setEnabled(anima.isChecked());memory.setChecked(c!=null&&c.memory());
+        boolean synced=c!=null&&c.synced();
+        for(int i=0;i<modes.getChildCount();i++)modes.getChildAt(i).setEnabled(synced);
+        if(synced)modes.check(c.mode()==2?R.id.animaFree:c.mode()==1?R.id.animaQuiet:R.id.animaNormal);
+        else modes.clearCheck();
+        TextView hint=connections.findViewById(R.id.animaModeHint);
+        hint.setText(!synced?"连接陪伴服务后可同步状态":c.mode()==1?"暂停云端探索和提醒。表盘仍可看向声源。":
+                c.mode()==2?"允许主动提醒，30 分钟后回到日常。系统勿扰优先。":
+                "日常可安静探索。仅空闲时可主动提醒，每次 30 分钟。");
+        anima.setText("表盘陪伴  ·  "+(c==null?"等待连接":c.state()));
+        if(c!=null){
+            anima.setOnCheckedChangeListener((b,on)->c.setEnabled(on));
+            memory.setOnCheckedChangeListener((b,on)->c.setMemory(on));
+            modes.setOnCheckedChangeListener((group,id)->{
+                if(id!=-1)c.setMode(id==R.id.animaFree?2:id==R.id.animaQuiet?1:0);
+            });
+        }
         scan.setEnabled(watch!=null);
         scan.setText(watch==null ? "准备中" : watch.scanning() ? "停止扫描" : watch.linked() ? "断开连接" :
                 watch.active() ? "取消连接" : "扫描手表");
@@ -462,10 +520,16 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        resumed=true;
         refreshDevices();
         connectServer();
     }
 
+    @Override protected void onPause() {
+        resumed=false;
+        if(mind!=null)mind.stop();
+        super.onPause();
+    }
     @Override protected void onStop() {
         speech.cancel();
         super.onStop();

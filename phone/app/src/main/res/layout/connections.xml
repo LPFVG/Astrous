@@ -32,6 +32,38 @@
             android:layout_height="wrap_content" android:text="@string/allow_notifications"/>
         <View android:layout_width="match_parent" android:layout_height="1dp"
             android:layout_marginVertical="20dp" android:background="#221F2A44"/>
+        <Switch android:id="@+id/anima" android:text="表盘陪伴" android:textColor="@color/ink"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+            android:textSize="16sp"/>
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="@color/muted" android:textSize="14sp"
+            android:text="中继在线时持续发送手表动作、步数变化、电量和触摸摘要。手表开启「音量感知」后，亮屏表盘可看向声源。云端仅接收双麦音量和相关值，不传环境录音。"/>
+        <Switch android:id="@+id/animaMemory" android:text="允许参考兴趣和近期聊天的话题标签" android:textColor="@color/ink"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+            android:textSize="16sp"/>
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="@color/muted" android:textSize="14sp"
+            android:text="陪伴在线时自动探索，息屏也能继续。云端参考腕部运动、屏幕、声音、提醒状态和未读数量等摘要。"/>
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="18dp" android:textSize="16sp" android:textColor="@color/ink"
+            android:text="陪伴状态　·　手表与手机同步"/>
+        <RadioGroup android:id="@+id/animaMode" android:orientation="horizontal"
+            android:layout_width="match_parent" android:layout_height="wrap_content">
+            <RadioButton android:id="@+id/animaQuiet" android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:minHeight="48dp" android:text="勿扰"
+                android:textColor="@color/ink" android:buttonTint="@color/ink" android:textSize="15sp"/>
+            <RadioButton android:id="@+id/animaNormal" android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:minHeight="48dp" android:text="日常"
+                android:textColor="@color/ink" android:buttonTint="@color/ink" android:textSize="15sp"/>
+            <RadioButton android:id="@+id/animaFree" android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:minHeight="48dp" android:text="空闲"
+                android:textColor="@color/ink" android:buttonTint="@color/ink" android:textSize="15sp"/>
+        </RadioGroup>
+        <TextView android:id="@+id/animaModeHint" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="@color/muted" android:textSize="14sp"
+            android:text="仅空闲时可主动提醒，30 分钟后回到日常。系统勿扰优先。"/>
+        <View android:layout_width="match_parent" android:layout_height="1dp"
+            android:layout_marginVertical="20dp" android:background="#221F2A44"/>
         <TextView android:id="@+id/serverState" android:layout_width="match_parent"
             android:layout_height="wrap_content" android:textSize="18sp" android:textColor="@color/ink" android:accessibilityLiveRegion="polite"/>
         <Button android:id="@+id/retry" style="@style/SheetAction" android:layout_width="wrap_content"

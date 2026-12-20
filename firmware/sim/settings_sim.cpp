@@ -4,7 +4,7 @@
 #include <cstring>
 namespace wifi_ui { bool is_enabled(){return true;} bool connected(){return true;} void set_enabled(bool){} void open(){} }
 namespace assistant { bool run_inline(const char*) { return false; } }
-namespace haptic {void click() {}}
+namespace haptic {void click() {} void notice() {}}
 namespace eyeui { void set_paused(bool){} }
 static uint32_t fb[410*502]; static uint8_t drawbuf[410*502*4];
 static void flush_cb(lv_display_t *d,const lv_area_t *a,uint8_t *px){int w=lv_area_get_width(a),h=lv_area_get_height(a);for(int y=0;y<h;y++)for(int x=0;x<w;x++){uint32_t v;memcpy(&v,px+(y*w+x)*4,4);int sx=a->x1+x,sy=a->y1+y;if(sx>=0&&sy>=0&&sx<410&&sy<502)fb[sy*410+sx]=v;}lv_display_flush_ready(d);}

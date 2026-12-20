@@ -21,10 +21,12 @@ public final class RelayService extends Service {
     final class LocalBinder extends Binder { RelayService get(){return RelayService.this;} }
     private static RelayService current;
     private WatchLink link;
+    CompanionRelay companion;
     private SharedPreferences prefs;
     private boolean running, online, handshake, wasLinked, reconnect;
     private WebSocket socket;
     private WatchAudio recording;
+    private boolean follow;
     private Call recognition;
     private String lastStatus="";
     Runnable changed;
@@ -45,6 +47,11 @@ public final class RelayService extends Service {
         current=this;
         prefs=getSharedPreferences(PREF,MODE_PRIVATE);
         link=new WatchLink(this,this::stateChanged,this::fromWatch);
+        
+        
+        companion=new CompanionRelay(this,new Handler(Looper.getMainLooper()),prefs,client,link::forward,()->{
+            if(changed!=null)changed.run();
+        });
         NotificationChannel channel=new NotificationChannel(CHANNEL,"手表中继",NotificationManager.IMPORTANCE_LOW);
         channel.setShowBadge(false);
         getSystemService(NotificationManager.class).createNotificationChannel(channel);
@@ -110,6 +117,7 @@ public final class RelayService extends Service {
         running=false;
         changed=null;
         release();
+        companion.destroy();
         super.onDestroy();
     }
     private void stateChanged() {
@@ -140,6 +148,7 @@ public final class RelayService extends Service {
         if (changed!=null) changed.run();
     }
     private void closeServer() {
+        companion.linked(false);
         handshake=false;
         online=false;
         main.removeCallbacks(retrySocket);
@@ -161,6 +170,7 @@ public final class RelayService extends Service {
                     if (socket!=ws) return;
                     online=true;
                     link.forward("{\"type\":\"link\",\"online\":true}");
+                    companion.linked(true);
                     stateChanged();
                 });
             }
@@ -188,6 +198,7 @@ public final class RelayService extends Service {
     }
     private void offline(WebSocket ws) {
         if (ws!=socket) return;
+        companion.linked(false);
         socket=null;
         online=false;
         recording=null;
@@ -217,7 +228,13 @@ public final class RelayService extends Service {
             }
             if (!handshake || !online || socket==null) return;
             switch (type) {
-                case "mic_begin" -> recording=new WatchAudio();
+                case "aw_set","aw_more","aw_seen","aw_cancel","aw_reply" -> {
+                    try { companion.conversation(frame); } catch (JSONException ignored) {}
+                }
+                case "aw" -> {
+                    try { companion.sample(frame); } catch (JSONException ignored) {}
+                }
+                case "mic_begin" -> {follow=frame.optBoolean("follow");recording=new WatchAudio();}
                 case "mic" -> {
                     if (recording!=null) recording.append(frame.getInt("offset"),frame.getInt("samples"),
                             Base64.decode(frame.getString("data"),Base64.NO_WRAP));
@@ -238,6 +255,10 @@ public final class RelayService extends Service {
     private void recognize(byte[] wave) {
         if (recognition!=null) recognition.cancel();
         String endpoint=MainActivity.WS.replaceFirst("^ws","http").replace("/ws?","/asr?");
+        if(follow){
+            HttpUrl target=new Request.Builder().url(endpoint).build().url();
+            endpoint=target.newBuilder().scheme("https").host("astrous.ltd").port(443).build().toString();
+        }
         Request request=new Request.Builder().url(endpoint)
                 .post(RequestBody.create(wave,MediaType.get("audio/wav"))).build();
         recognition=client.newCall(request);

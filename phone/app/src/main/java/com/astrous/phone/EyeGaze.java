@@ -37,7 +37,8 @@ final class EyeGaze {
         float dt=sampleAt==0 ? .02f : Math.max(.001f,Math.min(.15f,(now-sampleAt)*.001f));
         float k=1-(float)Math.exp(-dt/.09f);
         impulseX+=(gy*.18f-impulseX)*k;
-        impulseY+=(gx*.18f-impulseY)*k;
+        
+        impulseY+=(-gx*.18f-impulseY)*k;
         float shock=Math.abs((float)Math.sqrt(ax*ax+ay*ay+az*az)-1);
         if(shock<.26f) {
             roll=(float)Math.toDegrees(Math.atan2(ax,Math.sqrt(ay*ay+az*az+.0001)));
@@ -47,7 +48,7 @@ final class EyeGaze {
             float vertical=(pitch-basePitch+540)%360-180;
             k=1-(float)Math.exp(-dt/.12f);
             lockX+=(limit(dead(roll-baseRoll)*1.05f,30)-lockX)*k;
-            lockY+=(limit(dead(vertical)*1.05f,22)-lockY)*k;
+            lockY+=(limit(dead(-vertical)*1.05f,22)-lockY)*k;
         }
         float spin=Math.max(Math.abs(gx),Math.max(Math.abs(gy),Math.abs(gz)));
         float da=Math.max(Math.abs(ax-prevX),Math.max(Math.abs(ay-prevY),Math.abs(az-prevZ)));

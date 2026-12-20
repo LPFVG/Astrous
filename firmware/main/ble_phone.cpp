@@ -319,6 +319,9 @@ bool send_text(const char *s) {
     size_t n=strlen(s);
     std::lock_guard<std::mutex> guard(tx_lock);
     if (!connected() || n>65535 || pending_bytes+n+1>98304) return false;
+    
+    constexpr char sensePrefix[]=R"({"type":"aw")";
+    if (pending_bytes && !strncmp(s,sensePrefix,sizeof(sensePrefix)-1)) return false;
     outgoing.emplace_back(s);
     outgoing.back().push_back('\n');
     pending_bytes+=n+1;

@@ -17,9 +17,12 @@ void typing_pulse();
 void type_char(char c);                        
 void reply_end();                              
 void say(const char *ascii);                   
+void sound_glance(int x); 
 void look_at(int x, int y);                    
 void imu_sample(float ax, float ay, float az,
                 float gx, float gy, float gz); 
+struct Cue { Expr face; uint32_t ms; int x,y; };
+void play(const Cue *poses,int n); 
 void blink_now();
 void set_paused(bool p);
 void set_charging(bool on);
